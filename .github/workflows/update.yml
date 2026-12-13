@@ -1,0 +1,106 @@
+# Checks Helium's GitHub releases on a schedule. When there's a new release, it runs the VM test
+# and commits the release if it passes. A release that fails isn't pushed, so the flake stays on
+# the last good one. Releases are tagged with Helium's version. Once a week it does the same for
+# nixpkgs.
+#
+# It runs every hour: Actions minutes cost money on a private repository, and Helium releases
+# every few days. `gh workflow run update.yml` starts it by hand.
+name: update
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Two runs at once would race to push the same release.
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # For reading Helium's releases: gh reads GH_TOKEN, update.sh reads GITHUB_TOKEN.
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      # Pinned to a commit, because a tag can be moved.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Is there something new?
+        id: look
+        run: |
+          if [ "${{ github.event.schedule }}" = "23 4 * * 1" ]; then
+            echo "kind=nixpkgs" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # This only reads the newest release. update.sh does the update below.
+          latest=$(gh api repos/imputnet/helium-linux/releases/latest --jq .tag_name)
+          current=$(jq -r .version sources.json)
+          echo "upstream $latest, here $current"
+          if [ "$latest" = "$current" ]; then echo "kind=none" >> "$GITHUB_OUTPUT"; else echo "kind=release" >> "$GITHUB_OUTPUT"; fi
+
+      # The VM test needs KVM. The runner has it, but won't let the build user open it until
+      # this rule is set.
+      - name: Allow KVM
+        if: steps.look.outputs.kind != 'none'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        if: steps.look.outputs.kind != 'none'
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+
+      - name: Move to the new version
+        if: steps.look.outputs.kind != 'none'
+        id: bump
+        run: |
+          cp flake.lock "$RUNNER_TEMP/flake.lock.before"
+          cp sources.json "$RUNNER_TEMP/sources.json.before"
+          if [ "${{ steps.look.outputs.kind }}" = release ]; then
+            read -r old new < <(./update.sh)
+            echo "message=helium: $old to $new" >> "$GITHUB_OUTPUT"
+            echo "tag=$new" >> "$GITHUB_OUTPUT"
+          else
+            nix flake update nixpkgs
+            echo "message=nixpkgs: weekly update" >> "$GITHUB_OUTPUT"
+          fi
+          if cmp -s flake.lock "$RUNNER_TEMP/flake.lock.before" && cmp -s sources.json "$RUNNER_TEMP/sources.json.before"; then
+            echo "nothing changed"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Builds the package and runs the VM test.
+      - name: The gate
+        if: steps.bump.outputs.changed == 'true'
+        run: nix flake check --print-build-logs
+
+      - name: Commit, tag and push
+        if: steps.bump.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet -am "${{ steps.bump.outputs.message }}"
+          refs=(HEAD:main)
+          if [ -n "${{ steps.bump.outputs.tag }}" ]; then
+            git tag "${{ steps.bump.outputs.tag }}"
+            refs+=("refs/tags/${{ steps.bump.outputs.tag }}")
+          fi
+          # No force push. If main moved while this ran, the push is refused and the next run
+          # starts over.
+          git push origin "${refs[@]}"
