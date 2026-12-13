@@ -28,6 +28,9 @@ appimageTools.wrapAppImage {
   inherit pname version;
   src = unpacked;
 
+  # The unpacked AppImage, for reading the binary itself, e.g. the Chromium version it carries.
+  passthru = { inherit unpacked; };
+
   extraInstallCommands = ''
     install -Dm444 ${unpacked}/helium.desktop -t $out/share/applications
     install -Dm444 ${unpacked}/usr/share/icons/hicolor/256x256/apps/helium.png \
