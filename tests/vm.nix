@@ -16,6 +16,9 @@ pkgs.testers.runNixOSTest {
     hardware.graphics.enable = true;
     fonts.packages = [ pkgs.dejavu_fonts ];
     users.users.alice.isNormalUser = true;
+    environment.etc."chromium/policies/managed/test.json".text = builtins.toJSON {
+      ExtensionInstallForcelist = [ ];
+    };
     environment.systemPackages = [
       helium
       pkgs.curl
@@ -87,6 +90,13 @@ pkgs.testers.runNixOSTest {
         assert own != init, f"renderer {pid} shares the system's PID namespace"
     machine.fail("pgrep -u alice -f -- --no-sandbox")
     print("sandbox on")
+
+    # Managed policies: /etc/chromium/policies/managed/ reaches inside the FHS environment.
+    gpu_pid = machine.succeed("pgrep -u alice -f -- '--type=gpu-process' | head -1").strip()
+    machine.succeed(
+        f"jq -e '.ExtensionInstallForcelist == []' /proc/{gpu_pid}/root/etc/chromium/policies/managed/test.json"
+    )
+    print("/etc/chromium policies mounted")
     machine.succeed("systemctl stop helium-gl")
 
     got = open_page("helium-vulkan", "--ignore-gpu-blocklist --use-angle=vulkan --enable-features=Vulkan")
