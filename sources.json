@@ -1,5 +1,5 @@
 {
-  "version": "0.23.3.1",
-  "url": "https://github.com/imputnet/helium-linux/releases/download/0.23.3.1/helium-0.23.3.1-x86_64.AppImage",
-  "sha256": "d97c5f731d35ef1ec5d52ef0d5c12bc7c14590c82f59c2997591bc10a64eb7b4"
+  "version": "0.23.4.1",
+  "url": "https://github.com/imputnet/helium-linux/releases/download/0.23.4.1/helium-0.23.4.1-x86_64.AppImage",
+  "sha256": "e99477eafdd4e6979c5cdc69651cca6a90468bd87b83c3e078a3ba295a03699b"
 }
